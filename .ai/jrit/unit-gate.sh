@@ -43,10 +43,14 @@ git show "$TESTS:$plan" >"$copy" 2>/dev/null || fail "$plan is not in the tests 
 
 # q tests|shared: the plan copy's Test: and shared test paths, or only the
 # shared ones; q later <id>: the Test: paths of the units after <id> in run
-# order, less any of <id>, of a unit before it, or shared; q owner <id> <prev>: every path changed since <prev> that is
-# outside the unit's Files bullets and the plan, review, and handoff homes.
+# order, less any of <id>, of a unit before it, or shared; q owner <id> <prev> <base>: every path changed by a commit
+# since <prev> (merges and <base>'s own commits left out) that is outside the unit's Files bullets and the plan, review,
+# and handoff homes, except in a declared landed-code fix (trailers Landed-fix: and Failing-test:), which is judged
+# against the earlier unit it names.
 q() {
     python3 - "$@" "$copy" <<'PY'
+import re
+import subprocess
 import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, ".ai/jrit")
@@ -76,7 +80,7 @@ elif what == "later":
         if p not in keep:
             print(p)
 else:
-    tid, prev = sys.argv[2], sys.argv[3]
+    tid, prev, base = sys.argv[2], sys.argv[3], sys.argv[4]
     task = next((x for x in tasks if x["id"] == tid), None)
     if task is None:
         print("no Task {}".format(tid))
@@ -86,14 +90,95 @@ else:
                t.pointer_home("handoffs-home", "docs/handoffs/")]
     entries += [e for b in task["bullets"] for s in t.SPAN_RE.findall(b)
                 for e in [t.owned_path(s, top)] if e]
-    bad = 0
-    for path in t.git_out(["diff", "--name-only", prev, "HEAD"]).splitlines():
-        if path.startswith((".ai/", "docs/loop/")):
-            print("outside unit {}: {} {}".format(tid, path, t.NEVER_OWNED_MSG))
-            bad += 1
-        elif not any(t.allowed(path, e) for e in entries):
-            print("outside unit {}: {}".format(tid, path))
-            bad += 1
+    order = [x["id"] for x in run_order(tasks)]
+    by_id = {x["id"]: x for x in tasks}
+
+    def owned(x):
+        return [e for kind in ("create", "modify") for s in files_of(x)[kind]
+                for e in [t.owned_path(s, top)] if e]
+
+    def join(xs):
+        return " and ".join(xs)
+
+    rerun = {}
+    bad = ordinary = 0
+    revs = ["rev-list", "--reverse", "--no-merges", prev + "..HEAD"]
+    if base:
+        revs += ["--not", base]
+    for sha in t.git_out(revs).split():
+        short = sha[:12]
+        files = t.git_out(["-c", "core.quotePath=false", "diff-tree", "-r", "--no-commit-id",
+                           "--no-renames", "--name-only", sha]).splitlines()
+        body = subprocess.run(["git", "log", "-1", "--format=%B", sha], capture_output=True, text=True).stdout
+        parsed = subprocess.run(["git", "interpret-trailers", "--parse"], input=body,
+                                capture_output=True, text=True).stdout
+        trailers = {}
+        for line in parsed.splitlines():
+            k, _, v = line.partition(":")
+            trailers.setdefault(k.strip().lower(), v.strip())
+        if "landed-fix" not in trailers or "failing-test" not in trailers:
+            for path in files:
+                if path.startswith((".ai/", "docs/loop/")):
+                    print("outside unit {}: {} {}".format(tid, path, t.NEVER_OWNED_MSG))
+                    bad += 1
+                    ordinary = 1
+                elif not any(t.allowed(path, e) for e in entries):
+                    print("outside unit {}: {}".format(tid, path))
+                    bad += 1
+                    ordinary = 1
+            continue
+        failing = trailers["failing-test"]
+        test = failing.split("::")[0]
+        m = re.match(r"^Task\s+(\S+)$", trailers["landed-fix"])
+        u = m.group(1) if m else None
+
+        def refuse(reason):
+            print("unit gate: landed-code fix {}: {}".format(short, reason))
+            return 1
+
+        if u not in by_id or u not in order or order.index(u) >= order.index(tid):
+            bad += refuse("Task {} is not an earlier unit than Task {}".format(u or trailers["landed-fix"], tid))
+            continue
+        ut = by_id[u]
+        if ut["shape"] == "human":
+            bad += refuse("Task {} is human-shaped".format(u))
+            continue
+        if not ut["command"]:
+            bad += refuse("Task {} has no acceptance check".format(u))
+            continue
+        problems = 0
+        if test in files_of(task)["test"]:
+            problems += refuse("failing test {} is this unit's own".format(test))
+        elif test not in files_of(ut)["test"]:
+            problems += refuse("failing test {} is not a test of Task {}".format(test, u))
+        for path in files:
+            owners = [x["id"] for x in tasks if any(t.allowed(path, e) for e in owned(x))]
+            if owners == [u]:
+                continue
+            if not owners:
+                problems += refuse("{} is owned by no task".format(path))
+            elif u in owners:
+                problems += refuse("{} is owned by Tasks {}".format(path, join(owners)))
+            else:
+                problems += refuse("{} is owned by Task{} {}, not Task {}".format(
+                    path, "s" if len(owners) > 1 else "", join(owners), u))
+        if not problems:
+            if u not in rerun:
+                rerun[u] = subprocess.run(["bash", "-c", ut["command"]], capture_output=True).returncode
+            if rerun[u] != 0:
+                problems += refuse("Task {}'s check fails after the fix".format(u))
+        if problems:
+            bad += problems
+            continue
+        subject = subprocess.run(["git", "log", "-1", "--format=%s", sha], capture_output=True, text=True).stdout.strip()
+        counts = []
+        for line in t.git_out(["show", "--numstat", "--format=", "--no-renames", sha]).splitlines():
+            a, d, f = line.split("\t", 2)
+            counts.append("{} +{} -{}".format(f, a, d))
+        print("landed-code fix: {} (Task {}; failing test {}; {})".format(subject, u, failing, ", ".join(counts)))
+    if ordinary:
+        print("hint: a repair of an earlier unit's landed code for that unit's failing test goes in a commit of "
+              "its own with the trailers Landed-fix: Task <U> and Failing-test: <path>")
     sys.exit(1 if bad else 0)
 PY
 }
@@ -122,7 +207,9 @@ custody
 # (3) ownership of everything since the last landed unit
 prev="$UNIT_HEAD"
 git rev-parse -q --verify "$prev" >/dev/null || prev="$TESTS"
-q owner "$id" "$prev" || exit 1
+base="${CEZ_BASE:-}"
+[ -n "$base" ] || { bf="$(git rev-parse --git-path jrit-chain-base)"; [ -f "$bf" ] && base="$(cat "$bf")"; }
+q owner "$id" "$prev" "$base" || exit 1
 # (4) shared tests, run directly
 out="$(q shared)" || exit 1
 shared=()

@@ -52,4 +52,6 @@ empty=""
 [ "$count" -gt 0 ] || empty="--allow-empty"
 git -c commit.gpgsign=false commit -q $empty -m "Tests for $(basename "$plan") (Refs #$n)" || fail "the tests commit failed"
 git update-ref "$ref" HEAD || exit 1
+# A fresh tests commit starts a fresh run: the previous run's landed head and drive card must not leak in (D8).
+for r in unit-head drive-card; do git update-ref -d "refs/jrit/I$n/$r" || exit 1; done
 echo "Tests commit: $(git rev-parse HEAD | cut -c1-12) ($count files)"

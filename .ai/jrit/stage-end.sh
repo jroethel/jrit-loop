@@ -82,7 +82,7 @@ local_ci() {
 }
 
 merge_card() {
-  local base B RB brief N plan ids id mb rv p blocks found moved sha line count
+  local base B RB brief N plan ids id mb rv p blocks found moved sha line count tr fid ftest diff dl
   clean_tree
   base=$(need_state jrit-chain-base); B=${base#origin/}
   RB=$(git branch --show-current)
@@ -97,7 +97,8 @@ merge_card() {
   git diff --stat "$base...HEAD"
 
   echo "Acceptance checks not run by the drive gate (human-shaped tasks, confirm them yourself):"
-  ids=""
+  ids=""; plan=""
+  mb=$(git merge-base "$base" HEAD)
   if plan=$(python3 .ai/jrit/plan_tool.py find-plan 2>/dev/null) && [ -f "$plan" ]; then
     ids=$(python3 .ai/jrit/plan_tool.py human-tasks "$plan" 2>/dev/null)
   fi
@@ -115,9 +116,38 @@ merge_card() {
     echo "none"
   fi
 
+  echo "Landed-code fixes (a later unit repaired an earlier unit's code; confirm by approving):"
+  found=""
+  while IFS= read -r sha; do
+    tr=$(git log -1 --format=%B "$sha" | git interpret-trailers --parse)
+    fid=$(printf '%s\n' "$tr" | awk 'tolower($0) ~ /^landed-fix *:/ { sub(/^[^:]*: */, ""); print; exit }')
+    ftest=$(printf '%s\n' "$tr" | awk 'tolower($0) ~ /^failing-test *:/ { sub(/^[^:]*: */, ""); print; exit }')
+    [ -n "$fid" ] && [ -n "$ftest" ] || continue
+    found=1
+    echo "- ${sha:0:12} $(git log -1 --format=%s "$sha") ($fid; failing test $ftest)"
+    diff=$(git -c core.quotePath=false show --format= --no-renames --no-ext-diff "$sha")
+    dl=$(printf '%s\n' "$diff" | wc -l)
+    printf '%s\n' "$diff" | head -n 30
+    [ "$dl" -le 30 ] || echo "(more: git show ${sha:0:12})"
+  done < <(git rev-list --reverse --no-merges "$mb..HEAD")
+  [ -n "$found" ] || echo "none"
+
+  echo "After the run (posted on these issues by a later run; do them by hand until then):"
+  found=""
+  if [ -f "$plan" ]; then
+    found=$(python3 -I -c '
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, ".ai/jrit")
+import plan_lint
+for it in plan_lint.after_run(open(sys.argv[1], encoding="utf-8").read()):
+    print("- %s on #%s: %s" % (it["id"], it["issue"] or sys.argv[2], it["text"]))
+' "$plan" "$N" 2>/dev/null) || found="could not read the after-the-run items from $plan"
+  fi
+  printf '%s\n' "${found:-none}"
+
   echo "Auto-taken decisions (batch-review journal):"
   rv=$(reviews_home)
-  mb=$(git merge-base "$base" HEAD)
   found=""
   while IFS= read -r p; do
     case "$p" in *-batch-review.md) ;; *) continue ;; esac

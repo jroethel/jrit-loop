@@ -224,6 +224,7 @@ def compile_plan(plan, issue, chain, template, routing):
         g.agent(u + "validate", "Unit %d validate" % k, other, "[Read, Grep, Glob, Bash]", [
             "You are read-only: edit nothing, commit nothing.",
             "Review unit {0}: git diff $(git rev-parse -q --verify {1}/unit-head || git rev-parse {1}/tests)..HEAD against the section \"### Task {0}\" of {2}, its Edge inputs, and the Decision log rows {3}; rerun its acceptance check.".format(tid, ref, plan, ids),
+            "A commit in that range whose message carries the trailers Landed-fix: Task <U> and Failing-test: <path> repairs Task U: judge it against the section \"### Task <U>\" of the plan, not this unit's.",
             "If ANY criterion fails the verdict is fail.",
             "End with CEZ:VERDICT pass or CEZ:VERDICT fail and the reasons.",
             "Never emit CEZ:ASK, CEZ:DONE, or CEZ:MONITORING."], verdicts="[pass, fail]")
@@ -235,6 +236,7 @@ def compile_plan(plan, issue, chain, template, routing):
             "The validator said (empty when it has not run since the gate failed):",
             "{{nodes.%svalidate.summary}}" % u,
             "Fix the work on this branch without editing any committed test or the plan, commit, leave the tree clean, and end your turn.",
+            "When the failing test is a Test: path of an earlier auto unit U and the defect is in U's landed code, fix only U's files in a commit of its own whose message ends with the trailers Landed-fix: Task <U> and Failing-test: <path>; never mix that fix with this unit's work.",
             UNATTENDED, BAN], session=u + "implement")
         g.check(u + "cut-check", "Unit %d cut-off check" % k, "bash .ai/jrit/stage-cut-reason.sh")
         g.flat(u + "cut-rounds", "Unit %d cut-off rounds" % k, "loop", max=2)
