@@ -50,4 +50,46 @@ for bp in skills/craft-review/src/x.py skills/a/b/tests/x.py skills/tests/x.py; 
   out="$(python3 "$L" tests "$TMP/skill-bad.md" --out "$TMP/sk-bad-$(echo "$bp" | tr / _)" 2>&1)"; rc=$?
   [ "$rc" -eq 1 ] && echo "$out" | grep -q "^FAIL path $bp " || fail "$bp was not refused: rc=$rc $out"
 done
+# a human leaf runs after every auto unit, a spike in the run fails lint, ## After the run is read (Refs #49)
+pl() { python3 -B -c "import json, sys; sys.path.insert(0, 'skills/loop-plan/scripts'); import plan_lint as p; t = open(sys.argv[1], encoding='utf-8').read(); print(json.dumps($1))" "$2"; }
+passes() { python3 "$L" lint "$1" > "$TMP/pass.out" 2>&1 || fail "$2 was rejected: $(cat "$TMP/pass.out")"; }
+one_problem() { # <plan> <label> <grep -E pattern for the one problem line>
+  out="$(python3 "$L" lint "$1" 2>&1)"; rc=$?
+  [ "$rc" -eq 1 ] || fail "$2: exit $rc, expected 1: $out"
+  [ "$(echo "$out" | grep -cE '^(lint|plan gate): ')" -eq 1 ] || fail "$2: expected exactly one problem: $out"
+  echo "$out" | grep -qE "$3" || fail "$2: no line matching '$3': $out"
+}
+HL="$FX/human-leaf.md"; SP="$FX/bad-after-the-run.md"
+PYC=skills/loop-plan/scripts/__pycache__; had_pyc="$([ -e "$PYC" ] && echo yes)"
+python3 "$L" lint "$HL" > "$TMP/hl.out" || fail "human-leaf plan rejected: $(cat "$TMP/hl.out")"
+grep -qx 'ok: 5 tasks, 4 waves, 0 test blocks' "$TMP/hl.out" || fail "human-leaf summary wrong: $(cat "$TMP/hl.out")"
+python3 "$L" units "$HL" --json > "$TMP/hl.json" || fail "units failed on the human-leaf plan"
+jq -e '[.[].id] == ["1","3","5","4","2"] and [.[].wave] == [1,2,2,3,4]' "$TMP/hl.json" >/dev/null \
+  || fail "the human leaf is not last in wave 4, or Task 5 lost its dependency wave: $(cat "$TMP/hl.json")"
+python3 "$L" run-table "$HL" | tail -n 1 | grep -qE '^\| 4 +\| Task 2 ' || fail "run-table does not end with the human leaf"
+sed 's/^Depends on: Task 3, Task 5$/Depends on: Task 3/' "$HL" > "$TMP/two-leaves.md"
+python3 "$L" units "$TMP/two-leaves.md" --json | jq -e '[.[].id] == ["1","3","4","2","5"] and [.[].wave] == [1,2,3,4,4]' >/dev/null \
+  || fail "two human leaves are not after every auto unit, in id order, in one wave"
+[ "$(pl '[c["place"] for c in p.checkpoints(t)]' "$HL")" = '[["before", 5], ["before", 3]]' ] \
+  || fail "checkpoint places wrong: $(pl '[c["place"] for c in p.checkpoints(t)]' "$HL")"
+[ "$(pl '[u["id"] for u in p.units(t)][2]' "$HL")" = '"5"' ] || fail "before unit 3 does not name Task 5 once the leaf moved"
+[ "$(pl 'p.after_run(t)' "$FX/good-plan.md")" = '[]' ] || fail "after_run on a plan without the section is not []"
+want='[{"id": "AR1", "issue": "20", "text": "check the dashboard once real data lands, then post the counts."}, {"id": "AR2", "issue": null, "text": "rerun the import on the live tenant."}]'
+[ "$(pl 'p.after_run(t)' "$HL")" = "$want" ] || fail "after_run wrong: $(pl 'p.after_run(t)' "$HL")"
+sed 's/^- AR2, rerun/- rerun/' "$HL" > "$TMP/bad-bullet.md"
+n="$(grep -n '^- rerun' "$TMP/bad-bullet.md" | cut -d: -f1)"
+one_problem "$TMP/bad-bullet.md" bad-bullet "^lint: after-the-run: line $n: not - AR<n>, \[on #<issue>: \]<instruction>: - rerun"
+sed 's/^- AR2, /- AR1, /' "$HL" > "$TMP/dup.md"
+n="$(grep -n '^- AR1, rerun' "$TMP/dup.md" | cut -d: -f1)"
+one_problem "$TMP/dup.md" duplicate "^lint: after-the-run: line $n: duplicate AR1$"
+one_problem "$SP" spike-probe '^lint: after-the-run: Task 10: a human probe with no Depends on and no dependent .*## After the run'
+sed 's/^Type: probe$/Type: research/' "$SP" > "$TMP/spike-research.md"
+one_problem "$TMP/spike-research.md" spike-research '^lint: after-the-run: Task 10: a human research with no Depends on and no dependent .*## After the run'
+sed '/^### Task 10:/,$ s/^Depends on: none$/Depends on: Task 1/' "$SP" > "$TMP/probe-dep.md"
+passes "$TMP/probe-dep.md" "a human probe with a Depends on"
+sed 's/^Depends on: Task 1$/Depends on: Task 1, Task 10/' "$SP" > "$TMP/probe-dependent.md"
+passes "$TMP/probe-dependent.md" "a human probe with a dependent"
+sed 's/^Shape: human, .*$/Shape: auto/' "$SP" > "$TMP/probe-auto.md"
+passes "$TMP/probe-auto.md" "an auto probe with no edges"
+[ -n "$had_pyc" ] || [ ! -e "$PYC" ] || fail "the import test wrote $PYC"
 echo "PASS: plan lint"

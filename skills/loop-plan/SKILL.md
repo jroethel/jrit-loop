@@ -88,6 +88,8 @@ For a wide refactor, expand-contract is the reference pattern: land the new stru
   A task whose acceptance is `[judgment]` is not a task; its criterion routes to a human checkpoint.
 - Every task characterizes itself for the executor: `Shape:` (auto, or human with its reason), `Type:` (one of code-feature, code-fix, code-review, test-hardening, docs, research, probe, data-pipeline, format-conversion), an optional `Model:` pin of one token, and `Decisions:` naming the decision log IDs it implements, or none.
   The executor maps the type to a model; a `Model:` pin overrides that mapping and is for a task whose type does not say enough.
+- A spike, probe, or later check whose inputs exist only after the run (the run's own output, or real-world data) is not a task: list it under `## After the run`, never in the task table.
+  The lint fails a human-shaped task of Type probe or research with no `Depends on` and no dependent, because that is this shape sitting in the run.
 - Every task lists its **Edge inputs:** the empty, malformed, and boundary inputs its tests must feed, as bullets, or `none (<reason>)` on the header line.
 
 **The Rubix pass.**
@@ -221,6 +223,10 @@ The placement is one of `before unit 1` (asked on the drive card), `before wave 
 A checkpoint with any other wording (`inside`, `at`, `during`) is not a gate: it belongs to the hand-off, and no task's acceptance check may depend on it.
 A task whose test or step needs the checkpoint's artifact depends on the checkpoint, so the checkpoint is placed before that task's wave.
 
+## After the run
+Work whose inputs exist only after the run lands; a later run posts each item on its issue, and until then the merge card lists them for the human.
+One bullet per item, `- AR<n>, on #<issue>: <instruction>`, or `- AR<n>, <instruction>` for the run's own issue, with continuation lines indented two spaces; omit the section when there is none.
+
 ## Run shape
 The table Step 7 pastes, never hand-written.
 
@@ -307,7 +313,9 @@ Fix every problem it prints and re-run it until it exits 0.
 ## Step 7 - Run shape
 
 Run `python3 scripts/plan_lint.py run-table <plan>`, resolved the same way, and paste its output verbatim under `## Run shape`.
-Wave comes from `Depends on:`: a task with none is wave 1, any other is one past the highest wave among its dependencies.
+Wave comes from `Depends on:`: a task with none is wave 1 unless it is a human leaf, any other is one past the highest wave among its dependencies, and a human leaf (next sentence) is the one exception.
+A human task that no task depends on is a human leaf: its wave is one past the highest wave of every other task, so it runs after the last auto unit, and several human leaves share that wave in id order.
+A checkpoint placed `before wave <N>` follows that order, so a checkpoint before the last wave sits ahead of the human leaves.
 Shape is auto (executed acceptance check, files disjoint from its wave-mates) or human (irreversible or outward-facing: a push, deploy, publish, send, or delete of something a person owns), and a human shape carries its reason on the task's `Shape:` line.
 Never edit the table by hand: change the task's line, re-run the command, re-paste, and re-run the lint.
 

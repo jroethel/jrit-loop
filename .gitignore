@@ -4,3 +4,4 @@
 *.swp
 evals/results/
 .scratch/
+__pycache__/

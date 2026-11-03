@@ -5,7 +5,7 @@ import its functions from a directory copy. Fenced code blocks never count as
 plan structure; a fence whose info string carries path=<p> is a test block.
 
 Verbs: check, lint, units --json, tests --out <dir>, run-table, human-tasks.
-Importable: units, checkpoints, run_table, and the parser helpers.
+Importable: units, checkpoints, after_run, run_table, and the parser helpers.
 check and lint print "plan_lint <sha12 of this file>" first, so a plan
 accepted by one copy and rejected by another shows which copy ran.
 """
@@ -41,6 +41,8 @@ MODE_RE = re.compile(r"\bmode=(\S+)")
 CODE_SPAN_RE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 DECISION_LOG_RE = re.compile(r"^##\s+Decision log\s*$")
 SHARED_RE = re.compile(r"^##\s+Shared tests\s*$")
+AFTER_RUN_RE = re.compile(r"^##\s+After the run\s*$")
+AR_RE = re.compile(r"^- (AR\d+), (?:on #(\d+): )?(\S.*)$")
 SHARED_ENTRY_RE = re.compile(r"^###\s+Shared test:\s*`?([^`\s]+)`?\s*$")
 
 MARKER = "[executed-check]"
@@ -341,6 +343,30 @@ def checkpoints(text):
     return out
 
 
+def after_run(text):
+    """The ## After the run bullets in plan order: id, issue (or None), and
+    text (two-space continuation lines joined by one space)."""
+    lines, inside, _ = analyze(text)
+    span = section(lines, inside, AFTER_RUN_RE)
+    out = []
+    if span is None:
+        return out
+    cur = None
+    for j in range(span[0] + 1, span[1]):
+        if inside[j]:
+            continue
+        line = lines[j]
+        m = AR_RE.match(line)
+        if m:
+            cur = {"id": m.group(1), "issue": m.group(2), "text": m.group(3)}
+            out.append(cur)
+        elif cur is not None and line.startswith("  ") and line.strip():
+            cur["text"] += " " + line.strip()
+        elif line.strip():
+            cur = None
+    return out
+
+
 def human_ids(lines, inside):
     """Human-shaped task ids: from Shape lines, else from the Run shape table."""
     text = "\n".join(lines)
@@ -356,8 +382,18 @@ def id_key(tid):
     return (int(m.group(1)), m.group(2))
 
 
+def human_leaves(tasks):
+    """Ids of human-shaped tasks that no task depends on."""
+    depended = {d for t in tasks for d in t["dep_ids"]}
+    return {t["id"] for t in tasks
+            if t["shape"] == "human" and t["id"] not in depended}
+
+
 def wave_of(tasks):
-    """Task id to wave: 1 with no dependency, else one past its deepest."""
+    """Task id to wave: 1 with no dependency, else one past its deepest.
+    A human leaf (human-shaped, no dependent) runs after every other task:
+    one past the highest wave of the tasks that are not human leaves, or 1
+    when every task is a human leaf."""
     deps = {t["id"]: t["dep_ids"] for t in tasks}
     waves = {}
 
@@ -372,6 +408,10 @@ def wave_of(tasks):
 
     for t in tasks:
         wave(t["id"], frozenset())
+    leaves = human_leaves(tasks)
+    last = 1 + max([w for tid, w in waves.items() if tid not in leaves] or [0])
+    for tid in leaves:
+        waves[tid] = last
     return waves
 
 
@@ -585,6 +625,29 @@ def lint_problems(text):
         if mode is not None and mode not in ("append", "replace"):
             add("test-block", t, "line {}: mode={} is not append or replace"
                 .format(i + 1, mode))
+
+    leaves = human_leaves(tasks)
+    for t in tasks:
+        if t["id"] in leaves and not t["dep_ids"] and t["type"] in (
+                "probe", "research"):
+            add("after-the-run", t, "a human {} with no Depends on and no "
+                "dependent needs the run's output; move it to ## After the "
+                "run as - AR<n>, on #<issue>: <instruction>".format(t["type"]))
+    span = section(lines, inside, AFTER_RUN_RE)
+    if span is not None:
+        seen_ar = set()
+        for j in range(span[0] + 1, span[1]):
+            if inside[j] or not lines[j].startswith("- "):
+                continue
+            m = AR_RE.match(lines[j])
+            if not m:
+                add("after-the-run", None, "line {}: not - AR<n>, [on "
+                    "#<issue>: ]<instruction>: {}".format(j + 1, lines[j]))
+            elif m.group(1) in seen_ar:
+                add("after-the-run", None, "line {}: duplicate {}".format(
+                    j + 1, m.group(1)))
+            if m:
+                seen_ar.add(m.group(1))
 
     table = table_lines(lines, inside, section(lines, inside, RUNSHAPE_RE))
     if table is not None:
