@@ -161,12 +161,23 @@ case "$route" in unit=*) route="$route;" ;; esac
 # 12. durable branch
 git branch -f "jrit/chain-I$issue" HEAD
 
+# the lineage: one run id per line, root first; a fresh start rewrites it, any other start appends (D8)
+lineage="$common/jrit-lineage-I$issue"
+if [ -z "$from" ] && [ -z "$old" ]; then
+  printf '%s\n' "$CEZ_RUN_ID" > "$lineage"
+elif ! grep -qxF "$CEZ_RUN_ID" "$lineage" 2>/dev/null; then
+  printf '%s\n' "$CEZ_RUN_ID" >> "$lineage"
+fi
+lroot="$(head -n 1 "$lineage")"
+lcount="$(wc -l < "$lineage" | tr -d ' ')"
+
 # 13. summary and route
 echo "Brief: $brief"
 echo "Issue: #$issue"
 echo "Base: $CEZ_BASE"
 echo "Branch: $branch"
 echo "Durable branch: jrit/chain-I$issue"
+echo "Lineage: ${lroot:0:8} ($lcount runs)"
 [ -n "$merged" ] && echo "Merged: $old ($merged)"
 [ -n "$plan" ] && echo "Plan: $plan"
 [ -n "$to" ] && echo "To: $to"

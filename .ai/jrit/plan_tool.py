@@ -149,10 +149,41 @@ def cmd_find_plan(args):
     return 1
 
 
+CLOSES_RE = re.compile(r"\*\*Closes:\*\*\s*#\d+(\s*,\s*#\d+)*\s*$")
+
+
+def close_list(text, issue):
+    """Issue numbers on the first **Closes:** line outside fences, else [issue]."""
+    lines = text.split("\n")
+    inside = plan_lint.fence_map(lines)
+    for line, fenced in zip(lines, inside):
+        if not fenced and line.startswith("**Closes:**"):
+            if not CLOSES_RE.match(line):
+                raise ValueError(
+                    "Closes: {}: not a list of #<n>".format(line.strip()))
+            return [int(n) for n in re.findall(r"#(\d+)", line)]
+    return [int(issue)]
+
+
+def cmd_close_list(args):
+    try:
+        nums = close_list(read_file(args.plan), args.issue)
+    except ValueError as e:
+        print("plan gate: {}".format(e))
+        return 1
+    for n in nums:
+        print(n)
+    return 0
+
+
 def cmd_check(args):
     text = read_file(args.plan)
     lines, inside, tasks = analyze(text)
     problems = ["plan gate: {}".format(p) for p in structure_problems(tasks)]
+    try:
+        close_list(text, 0)
+    except ValueError as e:
+        problems.append("plan gate: {}".format(e))
     problems += ["plan gate: lint: {}".format(p)
                  for p in plan_lint.lint_problems(text)]
     base = args.base or recorded_base()
@@ -296,6 +327,11 @@ def main(argv):
     p.add_argument("plan")
     p.add_argument("--base")
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("close-list", help="issues the plan closes")
+    p.add_argument("plan")
+    p.add_argument("--issue", required=True)
+    p.set_defaults(func=cmd_close_list)
 
     p = sub.add_parser("run-checks", help="run every acceptance check")
     p.add_argument("plan")

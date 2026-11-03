@@ -2,6 +2,7 @@
 # Ping a Telegram bot for a card or a run end. Run as a cezar check node:
 #   bash .ai/jrit/ping.sh card <node id>   the node whose output holds the card text
 #   bash .ai/jrit/ping.sh end <end node id> [<node id>]   a named node's output is appended to the message
+# An end runs record.py first (the record comment on the run's issue); the message is capped at 4,000 characters.
 # Reads ${JRIT_PING_CONF:-$HOME/.config/jrit/ping.conf} (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID);
 # unconfigured is a no-op. Always exits 0 so a failed ping never fails the graph.
 set -uo pipefail
@@ -9,6 +10,12 @@ set -uo pipefail
 kind=${1:-} node=${2:-} extra=${3:-}
 case "$kind" in card|end) ;; *) echo "ping: usage: ping.sh card <node id> | ping.sh end <end node id> [<node id>]"; exit 0 ;; esac
 [ -n "$node" ] || { echo "ping: usage: ping.sh card <node id> | ping.sh end <end node id> [<node id>]"; exit 0; }
+
+# an end runs record.py first, configured or not (D11); its text, less the marker line, joins the message
+record=""
+if [ "$kind" = end ] && [ -f .ai/jrit/record.py ]; then
+  record="$(python3 .ai/jrit/record.py "$node" 2>/dev/null | sed '1{/^<!-- jrit-record /d;}')"
+fi
 
 conf=${JRIT_PING_CONF:-$HOME/.config/jrit/ping.conf}
 TELEGRAM_BOT_TOKEN='' TELEGRAM_CHAT_ID=''
@@ -41,6 +48,18 @@ if [ "$kind" = card ]; then
 (replies to this chat are not read; answer in the cockpit, or with the command below)
 answer: curl -s -X POST $CEZ_API_URL/api/v1/p/$CEZ_PROJECT_ID/runs/$CEZ_RUN_ID/messages -H 'content-type: application/json' -d '{\"text\":\"<your answer>\",\"images\":[]}'"
   tag=card
+  if [ "$node" = merge-card-text ]; then
+    # the merge card's four choices, each a ready-to-send answer command (D25)
+    cmds="" k=0
+    for label in "Merge, push, and do the no-judgment items" "Merge and push" "Merge only" "Reject"; do
+      k=$((k + 1))
+      cmds="$cmds$k. $label: curl -s -X POST $api/messages -H 'content-type: application/json' -d '{\"text\":\"Merge to main: $label\",\"images\":[]}'
+"
+    done
+    text="$(printf '%s\n' "$text" | sed '1q')
+${cmds%?}
+$(printf '%s\n' "$text" | sed '1d')"
+  fi
 else
   st="$(printf '%s' "$rec" | jq -r --arg n "$node" '[.workflowDef.graph.nodes[]? | select(.id == $n) | .status][0] // "unknown"' 2>/dev/null)"
   err="$(printf '%s' "$rec" | jq -r '.error // "ok"' 2>/dev/null)"
@@ -50,6 +69,16 @@ else
     more="$(printf '%s' "$rec" | jq -r --arg n "$extra" '.graphState.outputs[$n].output // ""' 2>/dev/null | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}')"
     [ -z "$more" ] || text="$text
 $more"
+  fi
+  [ -z "$record" ] || text="$text
+$record"
+  if [ "${#text}" -gt 4000 ]; then
+    # D10: whole leading lines, then one pointer line, 4,000 characters in all
+    n=$(head -n 1 "$(git rev-parse --git-path jrit-chain-issue 2>/dev/null)" 2>/dev/null)
+    tail="full list on #${n:-?}"
+    text="$(printf '%s\n' "$text" | awk -v tail="$tail" -v max=4000 '
+      { if (len + length($0) + 1 + length(tail) > max) exit; print; len += length($0) + 1 }
+      END { print tail }')"
   fi
 fi
 

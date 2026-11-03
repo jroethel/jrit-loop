@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chain ending scripts: local CI, the merge card, squash-merge and push, GitHub CI watch,
+# Chain ending scripts: local CI, the four-choice merge card, squash-merge and push, choice 3's kept squash, GitHub CI watch,
 # and the landing run's branch cleanup.
 # Run as `bash .ai/jrit/stage-end.sh <subcommand>` with cwd = the run worktree.
 # Reads the preflight state files from the git dir (jrit-chain-base|brief|issue)
@@ -8,8 +8,8 @@ set -uo pipefail
 
 SUB="${1:-}"
 case "$SUB" in
-  local-ci|merge-card|merge-push|ci-watch|branch-cleanup) ;;
-  *) echo "stage-end: usage: stage-end.sh local-ci|merge-card|merge-push|ci-watch|branch-cleanup"; exit 1 ;;
+  local-ci|merge-card|choice|merge-only|merge-push|ci-watch|branch-cleanup) ;;
+  *) echo "stage-end: usage: stage-end.sh local-ci|merge-card|choice 1|2|merge-only|merge-push|ci-watch|branch-cleanup"; exit 1 ;;
 esac
 
 [ -f .ai/jrit/kit.conf ] && . ./.ai/jrit/kit.conf
@@ -49,18 +49,6 @@ kit_same() {
   fi
 }
 
-reviews_home() {
-  local v="" line
-  if [ -f docs/loop/pointer.md ]; then
-    while IFS= read -r line; do
-      case "$line" in reviews-home:*) v=${line#reviews-home:}; break ;; esac
-    done < docs/loop/pointer.md
-  fi
-  v=${v#"${v%%[![:space:]]*}"}
-  [ -n "$v" ] || v=docs/reviews/
-  echo "${v%%[[:space:]]*}"
-}
-
 local_ci() {
   local log rc
   if [ -z "${CI_COMMAND:-}" ]; then
@@ -82,114 +70,43 @@ local_ci() {
 }
 
 merge_card() {
-  local base B RB brief N plan ids id mb rv p blocks found moved sha line count tr fid ftest diff dl
+  local base B RB brief N plan stat files summary k head choices block room out
   clean_tree
   base=$(need_state jrit-chain-base); B=${base#origin/}
   RB=$(git branch --show-current)
   brief=$(need_state jrit-chain-brief)
   N=$(need_state jrit-chain-issue)
   kit_same "$base" "$B"
+  plan=$(python3 .ai/jrit/plan_tool.py find-plan 2>&1) || { echo "merge-card: $plan"; exit 1; }
 
-  echo "Squash-merge $RB into $B and push origin $B?"
-  echo "Brief: $brief (Refs #$N)"
-  echo "Kit verified: .ai/jrit and the graph match $B."
-  echo "Diff since $B:"
-  git diff --stat "$base...HEAD"
-
-  echo "Acceptance checks not run by the drive gate (human-shaped tasks, confirm them yourself):"
-  ids=""; plan=""
-  mb=$(git merge-base "$base" HEAD)
-  if plan=$(python3 .ai/jrit/plan_tool.py find-plan 2>/dev/null) && [ -f "$plan" ]; then
-    ids=$(python3 .ai/jrit/plan_tool.py human-tasks "$plan" 2>/dev/null)
+  stat=$(git diff --stat=80 "$base...HEAD")
+  files=$(printf '%s\n' "$stat" | sed '$d')
+  summary=$(printf '%s\n' "$stat" | tail -n 1)
+  k=$(printf '%s' "$files" | grep -c '')
+  head="Squash-merge $RB into $B? Pick one choice at the end.
+Brief: $brief (Refs #$N)
+Kit verified: .ai/jrit and the graph match $B.
+Diff since $B:"
+  if [ "$k" -gt 15 ]; then
+    head="$head
+$(printf '%s\n' "$files" | head -n 15)
+($((k - 15)) more files)"
+  elif [ "$k" -gt 0 ]; then
+    head="$head
+$files"
   fi
-  if [ -n "$ids" ]; then
-    while IFS= read -r id; do echo "- Task $id"; done <<<"$ids"
-  else
-    echo "none"
-  fi
-
-  echo "Acceptance checks a later task moved (they pass at their own commit; confirm the move was intended):"
-  moved=$(state jrit-chain-moved 2>/dev/null) || moved=""
-  if [ -n "$moved" ]; then
-    while read -r id sha; do echo "- Task $id (passes at its own commit $sha)"; done <<<"$moved"
-  else
-    echo "none"
-  fi
-
-  echo "Landed-code fixes (a later unit repaired an earlier unit's code; confirm by approving):"
-  found=""
-  while IFS= read -r sha; do
-    tr=$(git log -1 --format=%B "$sha" | git interpret-trailers --parse)
-    fid=$(printf '%s\n' "$tr" | awk 'tolower($0) ~ /^landed-fix *:/ { sub(/^[^:]*: */, ""); print; exit }')
-    ftest=$(printf '%s\n' "$tr" | awk 'tolower($0) ~ /^failing-test *:/ { sub(/^[^:]*: */, ""); print; exit }')
-    [ -n "$fid" ] && [ -n "$ftest" ] || continue
-    found=1
-    echo "- ${sha:0:12} $(git log -1 --format=%s "$sha") ($fid; failing test $ftest)"
-    diff=$(git -c core.quotePath=false show --format= --no-renames --no-ext-diff "$sha")
-    dl=$(printf '%s\n' "$diff" | wc -l)
-    printf '%s\n' "$diff" | head -n 30
-    [ "$dl" -le 30 ] || echo "(more: git show ${sha:0:12})"
-  done < <(git rev-list --reverse --no-merges "$mb..HEAD")
-  [ -n "$found" ] || echo "none"
-
-  echo "After the run (posted on these issues by a later run; do them by hand until then):"
-  found=""
-  if [ -f "$plan" ]; then
-    found=$(python3 -I -c '
-import sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, ".ai/jrit")
-import plan_lint
-for it in plan_lint.after_run(open(sys.argv[1], encoding="utf-8").read()):
-    print("- %s on #%s: %s" % (it["id"], it["issue"] or sys.argv[2], it["text"]))
-' "$plan" "$N" 2>/dev/null) || found="could not read the after-the-run items from $plan"
-  fi
-  printf '%s\n' "${found:-none}"
-
-  echo "Auto-taken decisions (batch-review journal):"
-  rv=$(reviews_home)
-  found=""
-  while IFS= read -r p; do
-    case "$p" in *-batch-review.md) ;; *) continue ;; esac
-    found=1
-    blocks=$(awk -v RS= -v ORS='\n\n' '/BATCH|DEFAULT/' "$p")
-    printf '%s\n' "$p"
-    if [ "$(printf '%s\n' "$blocks" | wc -c)" -gt 3000 ]; then
-      printf '%s\n' "$blocks" | head -c 3000
-      echo
-      echo "(cut; read $p)"
-    else
-      printf '%s\n' "$blocks"
-    fi
-  done < <(git diff --name-only --diff-filter=A "$mb" HEAD -- "$rv")
-  [ -n "$found" ] || echo "none recorded"
-
-  echo "Defaults taken on this branch (confirm once by approving):"
-  count=0
-  while IFS= read -r line; do
-    count=$((count + 1))
-    [ "$count" -le 40 ] || continue
-    printf '%s\n' "$line"
-  done < <(git -c core.quotePath=false diff -U0 --no-ext-diff -M "$mb" HEAD -- . ':!.ai' ':!docs/loop' | python3 -I -c '
-import sys
-marker = "NEEDS " + "HUMAN CONFIRMATION"
-path, hunk, n = None, False, 0
-for raw in sys.stdin.buffer:
-    line = raw.decode("utf-8", "replace").rstrip("\n")
-    if line.startswith("diff --git "):
-        path, hunk = None, False
-    elif not hunk and line.startswith("+++ "):
-        path = None if line == "+++ /dev/null" else line[6:].rstrip("\t")
-    elif line.startswith("@@ "):
-        n, hunk = int(line.split(" ")[2][1:].split(",")[0]), True
-    elif hunk and line.startswith("+"):
-        if path and marker in line:
-            print("- %s:%d: %s" % (path, n, line[1:][:160]))
-        n += 1
-')
-  if [ "$count" -eq 0 ]; then echo "none"; elif [ "$count" -gt 40 ]; then echo "($((count - 40)) more; read the plan)"; fi
-
-  echo "Approve squash-merges and pushes. Reject ends the run failed and keeps branch $RB."
+  head="$head
+$summary"
+  choices="Choices (only an exact choice moves the run; any other reply shows this card again):
+- Merge, push, and do the no-judgment items (recommended): squash-merge, push origin $B, and after green GitHub CI make the writes above.
+- Merge and push: squash-merge and push origin $B; the record comment names the writes and the command that does them later.
+- Merge only: squash onto jrit/squash-I$N and push nothing; the result prints the fast-forward command.
+- Reject: push nothing; the run ends failed and keeps branch $RB."
+  # the block shares the 3,300-character card with the two fixed parts and their joining newlines
+  room=$((3300 - ${#head} - ${#choices} - 2))
+  block=$(python3 .ai/jrit/collect.py card --plan "$plan" --issue "$N" --base "$base" --room "$room" 2>&1) || { echo "merge-card: collect.py failed:"; printf '%s\n' "$block"; exit 1; }
+  printf '%s\n%s\n%s\n' "$head" "$block" "$choices"
+  if [ -f .ai/jrit/record.py ]; then python3 .ai/jrit/record.py merge-card >/dev/null 2>&1 || :; fi
 }
 
 # RB is deliberately not local: the EXIT trap runs after this function
@@ -249,6 +166,52 @@ merge_push() {
   root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
   echo "local $B is behind origin; to update it run: git -C $root merge --ff-only origin/$B"
   echo "pushed ${sha:0:12} to origin $B"
+}
+
+choice() {
+  case "$1" in
+    1|2) printf '%s\n' "$1" > "$(git rev-parse --git-path jrit-chain-choice)"; echo "choice: $1" ;;
+    *) echo "stage-end: usage: stage-end.sh choice 1|2"; exit 1 ;;
+  esac
+}
+
+# Choice 3: squash onto a kept jrit/squash-I<N> and push nothing; RB is global for the restore trap, as in merge_push.
+merge_only() {
+  local base B N brief title tip sq files f sha root
+  [ -n "${CEZ_RUN_ID:-}" ] || { echo "merge-only: CEZ_RUN_ID is not set; run this as a cezar check node"; exit 1; }
+  clean_tree
+  base=$(need_state jrit-chain-base); B=${base#origin/}
+  RB=$(git branch --show-current)
+  N=$(need_state jrit-chain-issue)
+  brief=$(need_state jrit-chain-brief)
+  kit_same "$base" "$B"
+  title=$(awk '/^# /{sub(/^# /,""); sub(/^Brief: /,""); print; exit}' "$brief")
+  [ -n "$title" ] || { echo "merge-only: no '# ' title heading in $brief"; exit 1; }
+  git fetch origin "$B" || { echo "merge-only: cannot fetch origin $B"; exit 1; }
+  sq="refs/heads/jrit/squash-I$N"
+  if tip=$(git rev-parse -q --verify "$sq") && ! git merge-base --is-ancestor "$tip" "origin/$B"; then
+    echo "merge-only: jrit/squash-I$N is at ${tip:0:12}, which is not on origin/$B; land it or delete it first"
+    exit 1
+  fi
+  restore() {
+    git reset -q --hard >/dev/null 2>&1 || :
+    git checkout -q "$RB" >/dev/null 2>&1 || :
+  }
+  trap restore EXIT
+  git checkout -q --detach "origin/$B" || { echo "merge-only: cannot detach at origin/$B"; exit 1; }
+  if ! git merge --squash "$RB" >/dev/null; then
+    files=""
+    while IFS= read -r f; do [ -n "$f" ] && files="$files, $f"; done < <(git diff --name-only --diff-filter=U)
+    echo "merge-only: $RB conflicts with origin/$B in: ${files#, }; nothing changed"
+    exit 1
+  fi
+  git -c commit.gpgsign=false commit -q -m "$title (Refs #$N)" -m "Squashed from $RB by chain run $CEZ_RUN_ID; not pushed (merge only)." \
+    || { echo "merge-only: the squash commit failed"; exit 1; }
+  sha=$(git rev-parse HEAD)
+  git branch -f "jrit/squash-I$N" "$sha" || { echo "merge-only: cannot move jrit/squash-I$N to ${sha:0:12}"; exit 1; }
+  root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  echo "merge-only: squashed $RB onto jrit/squash-I$N at ${sha:0:12}; nothing pushed; branch $RB kept"
+  echo "to land it: git -C $root merge --ff-only jrit/squash-I$N && git -C $root push origin $B"
 }
 
 ci_watch() {
@@ -363,6 +326,8 @@ branch_cleanup() {
 case "$SUB" in
   local-ci) local_ci ;;
   merge-card) merge_card ;;
+  choice) choice "${2:-}" ;;
+  merge-only) merge_only ;;
   merge-push) merge_push ;;
   ci-watch) ci_watch ;;
   branch-cleanup) branch_cleanup ;;

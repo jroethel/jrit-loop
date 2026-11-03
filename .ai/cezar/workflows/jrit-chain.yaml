@@ -1,5 +1,5 @@
 # jrit-chain: committed brief -> plan -> drive compile and start, as one cezar task; the generated drive run
-# (jrit-drive.I<n>.<id8>) then runs the units and the landing: review -> local CI -> merge card -> squash push -> CI watch -> branch cleanup.
+# (jrit-drive.I<n>.<id8>) then runs the units and the landing: review -> local CI -> merge card (four choices) -> squash push -> CI watch -> no-judgment writes -> branch cleanup.
 # Cezar graph format (version 2). The kit stamp script copies this file to
 # .ai/cezar/workflows/jrit-chain.yaml and the kit scripts to .ai/jrit/; edit the
 # template in jrit-core, never the stamped copy.
@@ -145,6 +145,7 @@ nodes:
       Never emit CEZ:ASK, CEZ:DONE, or CEZ:MONITORING; end with the verdict line cezar asks for.
       No human watches this session: where the card rules leave a choice open, take the documented default, write it as NEEDS HUMAN CONFIRMATION in your handoff, and never raise a second card for it.
       List every finding that must be fixed before merge.
+      For every finding you do not require before merge, write one line starting "Advisory: " followed by the finding in one sentence.
       Choose changes when that list is not empty, otherwise approve.
   - { id: review-cut-check, name: "Review: cut-off check", type: check, command: "bash .ai/jrit/stage-cut-reason.sh" }
   - { id: review-cut-rounds, name: "Review: cut-off rounds", type: loop, max: 2 }
@@ -179,7 +180,20 @@ nodes:
       No human watches this session: where the card rules leave a choice open, take the documented default, write it as NEEDS HUMAN CONFIRMATION in your handoff, and never raise a second card for it.
   - { id: merge-card-text, name: "Merge card text", type: check, command: "bash .ai/jrit/stage-end.sh merge-card" }
   - { id: ping-merge, name: "Ping: merge card", type: check, command: "bash .ai/jrit/ping.sh card merge-card-text" }
-  - { id: merge, type: gate.human, name: "Merge to main", message: "{{nodes.merge-card-text.output}}" }
+  - { id: merge, type: ask-user, name: "Merge to main", question: "{{nodes.merge-card-text.output}}", options: ["Merge, push, and do the no-judgment items", "Merge and push", "Merge only", "Reject"] }
+  - { id: is-1, name: "Merge card: choice 1?", type: if, condition: { kind: output, ref: merge.answer, op: equals, value: "Merge, push, and do the no-judgment items" } }
+  - { id: is-2, name: "Merge card: choice 2?", type: if, condition: { kind: output, ref: merge.answer, op: equals, value: "Merge and push" } }
+  - { id: is-3, name: "Merge card: choice 3?", type: if, condition: { kind: output, ref: merge.answer, op: equals, value: "Merge only" } }
+  - { id: is-4, name: "Merge card: choice 4?", type: if, condition: { kind: output, ref: merge.answer, op: equals, value: "Reject" } }
+  - { id: merge-reask, name: "Merge card: re-ask rounds", type: loop, max: 10 }
+  - { id: choice-1, name: "Choice 1: merge, push, and the writes", type: check, command: "bash .ai/jrit/stage-end.sh choice 1" }
+  - { id: choice-2, name: "Choice 2: merge and push", type: check, command: "bash .ai/jrit/stage-end.sh choice 2" }
+  - { id: merge-only, name: "Choice 3: squash onto the kept branch", type: check, command: "bash .ai/jrit/stage-end.sh merge-only" }
+  - { id: ping-merged-only, name: "Ping: merged only", type: check, command: "bash .ai/jrit/ping.sh end merged-only" }
+  - { id: merged-only, name: "Merged only", type: end, status: success }
+  - { id: ping-merge-unanswered, name: "Ping: merge card unanswered", type: check, command: "bash .ai/jrit/ping.sh end merge-unanswered" }
+  - { id: merge-unanswered, name: "Merge card unanswered", type: end, status: failed }
+  - { id: writes, name: "No-judgment writes", type: check, command: "bash .ai/jrit/stage-writes.sh run" }
   - { id: merge-push, name: "Squash and push", type: check, command: "bash .ai/jrit/stage-end.sh merge-push" }
   - { id: ci-watch, name: "Watch GitHub CI", type: check, command: "bash .ai/jrit/stage-end.sh ci-watch" }
   - { id: ping-ci-red, name: "Ping: CI red card", type: check, command: "bash .ai/jrit/ping.sh card ci-watch" }
@@ -273,10 +287,28 @@ edges:
   - { from: merge-card-text.pass, to: ping-merge }
   - { from: ping-merge.pass, to: merge }
   - { from: ping-merge.fail, to: merge }
-  - { from: merge.approve, to: merge-push }
-  - { from: merge.reject, to: ping-merge-rejected }
+  - { from: merge.answered, to: is-1 }
+  - { from: is-1.true, to: choice-1 }
+  - { from: is-1.false, to: is-2 }
+  - { from: is-2.true, to: choice-2 }
+  - { from: is-2.false, to: is-3 }
+  - { from: is-3.true, to: merge-only }
+  - { from: is-3.false, to: is-4 }
+  - { from: is-4.true, to: ping-merge-rejected }
+  - { from: is-4.false, to: merge-reask }
+  - { from: merge-reask.repeat, to: ping-merge }
+  - { from: merge-reask.exhausted, to: ping-merge-unanswered }
+  - { from: ping-merge-unanswered.pass, to: merge-unanswered }
+  - { from: ping-merge-unanswered.fail, to: merge-unanswered }
+  - { from: choice-1.pass, to: merge-push }
+  - { from: choice-2.pass, to: merge-push }
+  - { from: merge-only.pass, to: ping-merged-only }
+  - { from: ping-merged-only.pass, to: merged-only }
+  - { from: ping-merged-only.fail, to: merged-only }
   - { from: merge-push.pass, to: ci-watch }
-  - { from: ci-watch.pass, to: cleanup }
+  - { from: ci-watch.pass, to: writes }
+  - { from: writes.pass, to: cleanup }
+  - { from: writes.fail, to: cleanup }
   - { from: ci-watch.fail, to: ping-ci-red }
   - { from: ping-ci-red.pass, to: ci-red }
   - { from: ping-ci-red.fail, to: ci-red }
