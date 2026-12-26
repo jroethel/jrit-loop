@@ -38,6 +38,7 @@ License: MIT
 ## Evidence
 
 Every quoted line below is verbatim from `docs/2026-09-13.proof-pass-receipts.md`, Part 1 (unit u13, 2026-09-13) and Part 2 (unit u14, 2026-09-14), plus the criterion-14 section recorded at checkpoint C6.
+Machine names in both documents were later replaced with the aliases `host-a` and `host-b`.
 
 Both validate commands, Part 1:
 
@@ -61,7 +62,7 @@ The eval run, Part 1:
 
 The clean room, Part 2: the committed script failed pre-fix (records 2, 3, and 7, each exit 1 at the installed-copy assertion), the defect is documented in the receipts doc, the one-flag fix was applied by the script's owner, and the post-fix compound is the operative record:
 
-> Post-fix compound, executed by the orchestrator at the wave-7 gate on RIT-UADV2223 after the one-flag clean-room fix (`-g` on the skills install, so the sandbox HOME receives the copies): `bash ci/run-all.sh && bash ci/clean-room-npx.sh && bash ci/single-resolution.sh` - exit 0, `PASS: clean-room` with all eleven installed-copy checks ok, `PASS: single-resolution` 11/11.
+> Post-fix compound, executed by the orchestrator at the wave-7 gate on host-a after the one-flag clean-room fix (`-g` on the skills install, so the sandbox HOME receives the copies): `bash ci/run-all.sh && bash ci/clean-room-npx.sh && bash ci/single-resolution.sh` - exit 0, `PASS: clean-room` with all eleven installed-copy checks ok, `PASS: single-resolution` 11/11.
 
 The full-history secrets scan, Part 1:
 
